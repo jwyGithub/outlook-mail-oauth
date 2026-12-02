@@ -1,7 +1,7 @@
 {
-  "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "relay-oauth",
-  "compatibility_date": "2026-08-03",
-  "compatibility_flags": ["nodejs_compat"],
-  "main": "@tanstack/react-start/server-entry"
+    "$schema": "node_modules/wrangler/config-schema.json",
+    "name": "relay-oauth",
+    "compatibility_date": "2026-08-03",
+    "compatibility_flags": ["nodejs_compat"],
+    "main": "@tanstack/react-start/server-entry"
 }

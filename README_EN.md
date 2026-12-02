@@ -38,10 +38,10 @@ http://localhost:3000/callback
 1. Open the [Azure portal](https://portal.azure.com/) and create or select an app registration.
 2. Under **Authentication**, add a platform and redirect URI matching the mode selected in the workbench:
 
-| Workbench mode | Azure platform type | Local redirect URI |
-| --- | --- | --- |
-| `Public · SPA` | Single-page application | `http://localhost:3000/callback` |
-| `Confidential · Web` | Web | `http://localhost:3000/callback` |
+| Workbench mode       | Azure platform type     | Local redirect URI               |
+| -------------------- | ----------------------- | -------------------------------- |
+| `Public · SPA`       | Single-page application | `http://localhost:3000/callback` |
+| `Confidential · Web` | Web                     | `http://localhost:3000/callback` |
 
 3. Copy the **Application (client) ID** from **Overview** into the workbench.
 4. Under **API permissions**, grant the delegated permissions your use case requires. The UI offers `offline_access`, `User.Read`, `Mail.ReadWrite`, and optional `Mail.Send`.
@@ -90,13 +90,13 @@ Tokens remain only in the current page memory
 
 ## Client Modes
 
-| Item | `Public · SPA` | `Confidential · Web` |
-| --- | --- | --- |
-| Azure platform | Single-page application | Web |
-| Client Secret | Not needed and never sent | Required; sent only with one exchange request |
-| Token exchange | Browser calls Microsoft directly | Stateless Worker request to Microsoft |
-| Application persistence | None | None |
-| Intended use | SPA / native public clients | Authorization debugging for server-side web apps |
+| Item                    | `Public · SPA`                   | `Confidential · Web`                             |
+| ----------------------- | -------------------------------- | ------------------------------------------------ |
+| Azure platform          | Single-page application          | Web                                              |
+| Client Secret           | Not needed and never sent        | Required; sent only with one exchange request    |
+| Token exchange          | Browser calls Microsoft directly | Stateless Worker request to Microsoft            |
+| Application persistence | None                             | None                                             |
+| Intended use            | SPA / native public clients      | Authorization debugging for server-side web apps |
 
 Do not register an SPA as a Web app and paste a secret into a browser merely to make it “more secure.” A browser cannot protect a secret. Select the mode that matches the Azure app platform.
 
@@ -133,22 +133,22 @@ The project code does not write authorization codes, Client Secrets, or tokens t
 
 1. Authenticate Wrangler:
 
-   ```bash
-   pnpm exec wrangler login
-   ```
+    ```bash
+    pnpm exec wrangler login
+    ```
 
 2. Change the Worker `name` in [wrangler.jsonc](./wrangler.jsonc) if needed.
 3. Deploy:
 
-   ```bash
-   pnpm deploy
-   ```
+    ```bash
+    pnpm deploy
+    ```
 
 4. Copy the Worker URL printed by Wrangler and register this path in Azure:
 
-   ```text
-   https://<your-domain>/callback
-   ```
+    ```text
+    https://<your-domain>/callback
+    ```
 
 The current `wrangler.jsonc` has no KV, D1, R2, or secret bindings. Do not put a Client Secret in Worker configuration, environment variables, or the repository. Enter it temporarily in the Confidential-mode page only.
 

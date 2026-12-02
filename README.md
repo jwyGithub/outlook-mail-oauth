@@ -38,10 +38,10 @@ http://localhost:3000/callback
 1. 打开 [Azure 门户](https://portal.azure.com/)，创建或选择一个应用注册。
 2. 进入 **Authentication**，按所选客户端模式添加平台和重定向 URI：
 
-| 工作台模式 | Azure 平台类型 | 本地重定向 URI |
-| --- | --- | --- |
-| `Public · SPA` | Single-page application | `http://localhost:3000/callback` |
-| `Confidential · Web` | Web | `http://localhost:3000/callback` |
+| 工作台模式           | Azure 平台类型          | 本地重定向 URI                   |
+| -------------------- | ----------------------- | -------------------------------- |
+| `Public · SPA`       | Single-page application | `http://localhost:3000/callback` |
+| `Confidential · Web` | Web                     | `http://localhost:3000/callback` |
 
 3. 在 **Overview** 复制 **Application (client) ID**，填入工作台。
 4. 在 **API permissions** 按实际用途授予委托权限。界面默认提供 `offline_access`、`User.Read`、`Mail.ReadWrite`，可选 `Mail.Send`。
@@ -90,13 +90,13 @@ Token 仅保留在当前页面内存
 
 ## 两种客户端模式
 
-| 项目 | `Public · SPA` | `Confidential · Web` |
-| --- | --- | --- |
-| 对应 Azure 平台 | Single-page application | Web |
-| Client Secret | 不需要，也不会发送 | 必填，仅随单次兑换请求发送 |
-| Token 兑换位置 | 浏览器直接请求 Microsoft | Worker 无状态请求 Microsoft |
-| 应用持久化 | 无 | 无 |
-| 适合场景 | SPA / 原生公开客户端 | 服务端 Web 应用的授权调试 |
+| 项目            | `Public · SPA`           | `Confidential · Web`        |
+| --------------- | ------------------------ | --------------------------- |
+| 对应 Azure 平台 | Single-page application  | Web                         |
+| Client Secret   | 不需要，也不会发送       | 必填，仅随单次兑换请求发送  |
+| Token 兑换位置  | 浏览器直接请求 Microsoft | Worker 无状态请求 Microsoft |
+| 应用持久化      | 无                       | 无                          |
+| 适合场景        | SPA / 原生公开客户端     | 服务端 Web 应用的授权调试   |
 
 请勿为了“更安全”而把 SPA 注册成 Web 后在浏览器中填写 Secret。浏览器环境无法保护 Secret，应根据 Azure 的应用平台类型选择模式。
 
@@ -106,13 +106,13 @@ Token 仅保留在当前页面内存
 
 本项目代码不会把授权码、Client Secret 或 Token 写入 KV、数据库、浏览器持久化存储或应用日志。`state`、PKCE verifier、Client Secret 和 Token 仅在一次流程所需的内存或请求中存在。
 
-| 数据 | 所在位置 | 生命周期 |
-| --- | --- | --- |
-| `state`、PKCE verifier、scope | 原工作台页面内存 | 完成、超时、刷新或关闭页面后消失 |
-| 授权码 | 回调 URL 与 `BroadcastChannel` 消息 | 仅用于当前次兑换，不写入存储 |
-| Public 模式 Token | 原工作台页面内存 | 刷新或关闭页面后消失 |
-| Confidential 模式 Secret | 原工作台页面内存与单次 Worker 请求 | 完成、超时、刷新或关闭页面后消失 |
-| Confidential 模式 Token | 单次 Worker 响应与原工作台页面内存 | 刷新或关闭页面后消失 |
+| 数据                          | 所在位置                            | 生命周期                         |
+| ----------------------------- | ----------------------------------- | -------------------------------- |
+| `state`、PKCE verifier、scope | 原工作台页面内存                    | 完成、超时、刷新或关闭页面后消失 |
+| 授权码                        | 回调 URL 与 `BroadcastChannel` 消息 | 仅用于当前次兑换，不写入存储     |
+| Public 模式 Token             | 原工作台页面内存                    | 刷新或关闭页面后消失             |
+| Confidential 模式 Secret      | 原工作台页面内存与单次 Worker 请求  | 完成、超时、刷新或关闭页面后消失 |
+| Confidential 模式 Token       | 单次 Worker 响应与原工作台页面内存  | 刷新或关闭页面后消失             |
 
 ### 仍需知悉的边界
 
@@ -133,22 +133,22 @@ Token 仅保留在当前页面内存
 
 1. 登录 Wrangler：
 
-   ```bash
-   pnpm exec wrangler login
-   ```
+    ```bash
+    pnpm exec wrangler login
+    ```
 
 2. 按需修改 [wrangler.jsonc](./wrangler.jsonc) 中的 `name`。
 3. 部署：
 
-   ```bash
-   pnpm deploy
-   ```
+    ```bash
+    pnpm deploy
+    ```
 
 4. 从 Wrangler 输出获取 Worker 域名，并在 Azure 应用注册中登记：
 
-   ```text
-   https://<实际域名>/callback
-   ```
+    ```text
+    https://<实际域名>/callback
+    ```
 
 当前 `wrangler.jsonc` 没有 KV、D1、R2 或 Secret 绑定。Client Secret 不应写入 Worker 配置、环境变量或仓库；仅由操作者在 Confidential 模式的页面中临时输入。
 
