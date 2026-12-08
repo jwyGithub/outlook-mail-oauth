@@ -86,10 +86,6 @@ Microsoft 登录与授权
 Token 仅保留在当前页面内存
 ```
 
-### state 兼容性
-
-回调校验接受 16-64 位 hex 的 `state`，与 `get_token.py` 的 `token_hex(16)` 生成值兼容；工作台自身生成 256 位 state。
-
 ## openapi 接口
 
 除 `/callback` 外，以下接口均为 POST + JSON body，供其他服务调用，Microsoft 响应原样透传。完整参数与响应结构见 [API.md](./API.md)（人读版）与 [openapi.yaml](./openapi.yaml)（OpenAPI 3.1 规范）。
