@@ -1,0 +1,732 @@
+openapi: 3.1.0
+info:
+  title: Relay OAuth Mail API
+  summary: Microsoft 邮箱 token 管理与收发件 openapi
+  description: |
+    基于 Microsoft Graph / OAuth2 的邮箱服务代理接口，面向个人 MSA（consumers 租户）。
+
+    - 除 `/callback` 外，所有接口均为 `POST` + JSON body，作为 openapi 供其他服务调用。
+    - Microsoft 响应原样透传（含错误码与错误结构），便于调用方按 Graph 官方文档排查。
+    - 本服务不存储任何凭证；`client_id` 由调用方显式传入，服务端不代填。
+    - SPA client-type 的 Azure 应用兑换 token 必须携带 CORS `Origin`
+      （AADSTS90023），优先取请求头 `Origin`，也可在 body 中显式传 `origin` 字段。
+  version: 1.0.0
+servers:
+  - url: http://localhost:5000
+    description: 本地开发（vite dev，端口 5000）
+tags:
+  - name: token
+    description: access_token 校验与刷新
+  - name: mail
+    description: 邮件读取与管理
+paths:
+  /check_token:
+    post:
+      tags: [token]
+      operationId: checkToken
+      summary: 校验 access_token 是否有效
+      description: |
+        调用 `GET https://graph.microsoft.com/v1.0/me` 验证 access_token。
+
+        - `200`：token 有效，响应为账号档案（含 `sub` 账号唯一标识、`mail`、
+          `userPrincipalName`、`displayName` 等），`sub` 在邮箱改名后不变，可作账号主键。
+        - `401`：token 已失效/过期，调用方应走 `/refresh_token`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [access_token]
+              properties:
+                access_token:
+                  type: string
+                  maxLength: 8192
+                  example: M.C557_xxxxxxxx.xxxxx.-CspFoGJQqbLl5I5g36ssoWZXjlNNP0r0...
+      responses:
+        '200':
+          description: token 有效，返回账号档案
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GraphProfile'
+        '401':
+          description: token 无效或已过期
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GraphError'
+        '400':
+          description: 请求参数缺失或格式错误
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvalidRequest'
+        '502':
+          description: Microsoft 端点不可达（网络错误，可重试）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpstreamError'
+  /refresh_token:
+    post:
+      tags: [token]
+      operationId: refreshToken
+      summary: 刷新 access_token
+      description: |
+        用 refresh_token 调用 `POST https://login.microsoftonline.com/consumers/oauth2/v2.0/token`
+        （grant_type=refresh_token）换取新的 access_token。MSA 的 refresh_token 无需 client_secret。
+
+        **注意**：Microsoft 会轮换 refresh_token，响应中的 `refresh_token` 是最新值，
+        调用方必须持久化新值，旧值随即失效。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshTokenRequest'
+      responses:
+        '200':
+          description: 刷新成功，返回新 token 集
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        '400':
+          description: |
+            参数缺失/非法，或 Microsoft 拒绝（透传）：
+
+            - `invalid_grant`：refresh_token 已失效（死号），无法恢复
+            - `invalid_request` / `AADSTS90023`：缺 Origin 头，SPA client 必须携带
+            - `unauthorized_client` / `AADSTS700016`：client_id 与原授权应用不一致
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenErrorResponse'
+        '502':
+          description: Microsoft 端点不可达（网络错误，可重试）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpstreamError'
+  /refresh_batch:
+    post:
+      tags: [token]
+      operationId: refreshBatch
+      summary: 批量刷新 access_token
+      description: |
+        并发刷新一批账号（并发池 1-10，默认 5）。每项独立成败，互不影响。
+
+        响应不是 Microsoft 原始结构，而是服务端汇总的 `results` 数组，每项带 `index`
+        对应输入顺序。`ok=false` 且 `error=invalid_grant` 即死号，可直接筛出清理。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  maxItems: 50
+                  items:
+                    $ref: '#/components/schemas/RefreshTokenRequest'
+                concurrency:
+                  type: integer
+                  minimum: 1
+                  maximum: 10
+                  default: 5
+                  description: 并发数
+      responses:
+        '200':
+          description: 批量刷新完成（单项成败见 results）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RefreshBatchResponse'
+        '400':
+          description: items 缺失 / 超过 50 条 / 格式错误
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvalidRequest'
+  /get_mails:
+    post:
+      tags: [mail]
+      operationId: getMails
+      summary: 获取邮件列表
+      description: |
+        读取指定文件夹的最新邮件，按 `receivedDateTime` 倒序。
+        默认收件箱前 25 封；`unread_only=true` 时只返回未读邮件。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [access_token]
+              properties:
+                access_token:
+                  type: string
+                  maxLength: 8192
+                top:
+                  type: integer
+                  minimum: 1
+                  maximum: 50
+                  default: 25
+                  description: 返回条数
+                unread_only:
+                  type: boolean
+                  default: false
+                  description: 只返回未读邮件（$filter=isRead eq false）
+                folder:
+                  type: string
+                  enum: [inbox, junkemail, sentitems, drafts, deleteditems, archive]
+                  default: inbox
+                  description: 邮件文件夹
+      responses:
+        '200':
+          description: 邮件列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MailListResponse'
+        '400':
+          description: 参数缺失或 folder 非法
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvalidRequest'
+        '401':
+          description: access_token 无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GraphError'
+        '502':
+          description: Microsoft 端点不可达（网络错误，可重试）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpstreamError'
+  /get_mail_detail:
+    post:
+      tags: [mail]
+      operationId: getMailDetail
+      summary: 获取单封邮件完整内容
+      description: |
+        按 message_id 取单封邮件。默认含 HTML 全文（`body.content`）；
+        `include_body=false` 时只取元数据。message_id 来自 `/get_mails` 返回的 `id`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [access_token, message_id]
+              properties:
+                access_token:
+                  type: string
+                  maxLength: 8192
+                message_id:
+                  type: string
+                  maxLength: 256
+                  description: Graph message id（URL-safe base64）
+                include_body:
+                  type: boolean
+                  default: true
+                  description: false 时只取元数据，不取 body
+      responses:
+        '200':
+          description: 邮件详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MailDetail'
+        '400':
+          description: 参数缺失或 message_id 非法
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvalidRequest'
+        '401':
+          description: access_token 无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GraphError'
+        '404':
+          description: 邮件不存在（如已被删除）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GraphError'
+        '502':
+          description: Microsoft 端点不可达（网络错误，可重试）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpstreamError'
+  /send_mail:
+    post:
+      tags: [mail]
+      operationId: sendMail
+      summary: 发送邮件
+      description: |
+        调用 `POST /v1.0/me/sendMail`。要求 Azure 应用具备 `Mail.Send` 权限，
+        且授权 scope 包含 `https://graph.microsoft.com/Mail.Send`，否则 Microsoft 返回 403。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendMailRequest'
+      responses:
+        '202':
+          description: 发送成功（Graph sendMail 返回 202 Accepted）
+        '400':
+          description: 收件人/主题/正文缺失或格式非法
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvalidRequest'
+        '401':
+          description: access_token 无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GraphError'
+        '403':
+          description: 无 Mail.Send 权限
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GraphError'
+        '502':
+          description: Microsoft 端点不可达（网络错误，可重试）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpstreamError'
+  /mark_read:
+    post:
+      tags: [mail]
+      operationId: markRead
+      summary: 标记邮件已读/未读
+      description: PATCH `/v1.0/me/messages/{id}`，默认标记为已读。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [access_token, message_id]
+              properties:
+                access_token:
+                  type: string
+                  maxLength: 8192
+                message_id:
+                  type: string
+                  maxLength: 256
+                is_read:
+                  type: boolean
+                  default: true
+                  description: true=已读，false=未读
+      responses:
+        '200':
+          description: 标记成功，返回更新后的邮件元数据
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MailDetail'
+        '400':
+          description: 参数缺失或 message_id 非法
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvalidRequest'
+        '401':
+          description: access_token 无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GraphError'
+        '502':
+          description: Microsoft 端点不可达（网络错误，可重试）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpstreamError'
+  /delete_mail:
+    post:
+      tags: [mail]
+      operationId: deleteMail
+      summary: 删除邮件
+      description: |
+        DELETE `/v1.0/me/messages/{id}`。邮件移入 Deleted Items（软删除）。
+        对已不存在的邮件返回 404 `ErrorItemNotFound`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [access_token, message_id]
+              properties:
+                access_token:
+                  type: string
+                  maxLength: 8192
+                message_id:
+                  type: string
+                  maxLength: 256
+      responses:
+        '200':
+          description: 删除成功（Graph 返回 204，本服务表现为 200 空 JSON）
+          content:
+            application/json:
+              schema:
+                type: object
+                nullable: true
+        '400':
+          description: 参数缺失或 message_id 非法
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvalidRequest'
+        '401':
+          description: access_token 无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GraphError'
+        '404':
+          description: 邮件不存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GraphError'
+        '502':
+          description: Microsoft 端点不可达（网络错误，可重试）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpstreamError'
+components:
+  schemas:
+    RefreshTokenRequest:
+      type: object
+      required: [refresh_token, client_id]
+      properties:
+        refresh_token:
+          type: string
+          maxLength: 8192
+          description: 原授权获得的 refresh_token
+        client_id:
+          type: string
+          format: uuid
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+          description: |
+            原授权的 Azure 应用（client）ID。refresh 必须与原授权应用一致，
+            服务端不代填，必传。
+        scopes:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+            maxLength: 256
+          description: |
+            请求的 scope 列表。缺省为 `offline_access https://graph.microsoft.com/User.Read
+            https://graph.microsoft.com/Mail.ReadWrite`。
+        origin:
+          type: string
+          format: uri
+          maxLength: 2048
+          description: |
+            SPA client 兑换 token 必须携带 Origin（AADSTS90023）且须匹配 Azure 注册的
+            redirect origin。优先级：请求头 Origin > 此字段 > 不带。
+      example:
+        refresh_token: M.C552_xxxxxxxx.xxxxx.-CgqocoiJbyOdEJqUxX9uMekH...
+        client_id: 00000000-0000-0000-0000-000000000000
+        scopes:
+          - offline_access
+          - https://graph.microsoft.com/User.Read
+          - https://graph.microsoft.com/Mail.ReadWrite
+    TokenResponse:
+      type: object
+      description: Microsoft token 端点原始响应（透传）
+      properties:
+        token_type:
+          type: string
+          example: Bearer
+        scope:
+          type: string
+          description: 实际授予的 scope，空格分隔
+          example: 'https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.ReadWrite'
+        expires_in:
+          type: integer
+          description: access_token 有效期（秒），MSA 一般为 3599（约 1 小时）
+          example: 3599
+        access_token:
+          type: string
+          description: 新的 access_token
+        refresh_token:
+          type: string
+          description: 轮换后的新 refresh_token，必须持久化覆盖旧值
+        id_token:
+          type: string
+          description: OIDC id token（可能缺失）
+    TokenErrorResponse:
+      type: object
+      description: Microsoft token 端点错误响应（透传）
+      properties:
+        error:
+          type: string
+          example: invalid_grant
+        error_description:
+          type: string
+          example: 'AADSTS70000: The provided value for the input parameter ''refresh_token'' is not valid.'
+        error_codes:
+          type: array
+          items:
+            type: integer
+          example: [70000]
+        timestamp:
+          type: string
+        trace_id:
+          type: string
+        correlation_id:
+          type: string
+    RefreshBatchResponse:
+      type: object
+      required: [results]
+      properties:
+        results:
+          type: array
+          items:
+            type: object
+            required: [index, ok]
+            properties:
+              index:
+                type: integer
+                description: 对应 items 输入顺序
+              ok:
+                type: boolean
+              access_token:
+                type: string
+                description: ok=true 时存在
+              refresh_token:
+                type: string
+                description: ok=true 时存在（轮换后的新值，需持久化）
+              expires_in:
+                type: integer
+                description: ok=true 时存在
+              scope:
+                type: string
+                description: ok=true 时存在
+              error:
+                type: string
+                description: ok=false 时存在；invalid_grant 即死号
+              error_description:
+                type: string
+                description: ok=false 时存在
+      example:
+        results:
+          - index: 0
+            ok: true
+            access_token: M.C557_xxxxxxxx.xxxxx.-CspFoGJQqbLl5I5g36ssoWZXjlNNP0r0...
+            refresh_token: M.C552_xxxxxxxx.xxxxx.-CgqocoiJbyOdEJqUxX9uMekH...
+            expires_in: 3599
+            scope: 'https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.ReadWrite'
+          - index: 1
+            ok: false
+            error: invalid_grant
+            error_description: 'AADSTS70000: The provided value for the input parameter ''refresh_token'' is not valid.'
+    GraphProfile:
+      type: object
+      description: GET /v1.0/me 原始响应（透传，节选常用字段）
+      properties:
+        sub:
+          type: string
+          description: 账号唯一标识，邮箱改名后不变，可作账号主键
+        mail:
+          type: string
+          description: 主 SMTP 地址
+        userPrincipalName:
+          type: string
+        displayName:
+          type: string
+        givenName:
+          type: string
+        surname:
+          type: string
+        id:
+          type: string
+    MailListResponse:
+      type: object
+      description: Graph messages 集合响应（透传）
+      properties:
+        '@odata.context':
+          type: string
+        value:
+          type: array
+          items:
+            $ref: '#/components/schemas/MailSummary'
+    MailSummary:
+      type: object
+      properties:
+        id:
+          type: string
+          description: Graph message id，供 detail/mark_read/delete 使用
+        subject:
+          type: string
+          nullable: true
+        from:
+          type: object
+          properties:
+            emailAddress:
+              type: object
+              properties:
+                name:
+                  type: string
+                address:
+                  type: string
+        receivedDateTime:
+          type: string
+          format: date-time
+        bodyPreview:
+          type: string
+        isRead:
+          type: boolean
+    MailDetail:
+      type: object
+      description: Graph message 完整响应（透传，节选常用字段）
+      properties:
+        id:
+          type: string
+        subject:
+          type: string
+          nullable: true
+        from:
+          type: object
+          properties:
+            emailAddress:
+              type: object
+              properties:
+                name:
+                  type: string
+                address:
+                  type: string
+        toRecipients:
+          type: array
+          items:
+            type: object
+        receivedDateTime:
+          type: string
+          format: date-time
+        isRead:
+          type: boolean
+        hasAttachments:
+          type: boolean
+        importance:
+          type: string
+          enum: [low, normal, high]
+        body:
+          type: object
+          description: include_body=false 时缺失
+          properties:
+            contentType:
+              type: string
+              enum: [html, text]
+            content:
+              type: string
+    SendMailRequest:
+      type: object
+      required: [access_token, to, subject, body]
+      properties:
+        access_token:
+          type: string
+          maxLength: 8192
+        to:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+            format: email
+          description: 收件人列表，至少一个
+        subject:
+          type: string
+          maxLength: 256
+        body:
+          type: string
+          maxLength: 1048576
+          description: 正文内容
+        html:
+          type: boolean
+          default: false
+          description: true 时 body 按 HTML 发送，否则纯文本
+        cc:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+            format: email
+        bcc:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+            format: email
+        reply_to:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+            format: email
+      example:
+        access_token: M.C557_xxxxxxxx.xxxxx.-CspFoGJQqbLl5I5g36ssoWZXjlNNP0r0...
+        to: [target@example.com]
+        subject: 验证码转发
+        body: '<p>你的验证码是 <b>123456</b></p>'
+        html: true
+    InvalidRequest:
+      type: object
+      description: 服务端参数校验错误（非透传）
+      properties:
+        error:
+          type: string
+          example: invalid_request
+        error_description:
+          type: string
+          example: access_token is required
+    GraphError:
+      type: object
+      description: Graph 端点错误响应（透传）
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+              example: InvalidAuthenticationToken
+            message:
+              type: string
+            innerError:
+              type: object
+              properties:
+                date:
+                  type: string
+                request-id:
+                  type: string
+                client-request-id:
+                  type: string
+    UpstreamError:
+      type: object
+      description: Microsoft 端点不可达时的服务端包装错误，可重试
+      properties:
+        error:
+          type: string
+          example: network_error
+        error_description:
+          type: string
+          example: internal error; reference = v8ghndnac9d9l4fbrlirr5av
