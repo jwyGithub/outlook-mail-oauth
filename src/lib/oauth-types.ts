@@ -1,8 +1,3 @@
-/** public = SPA / no secret · confidential = Web app + client_secret */
-export type ClientMode = 'public' | 'confidential';
-
-export const OAUTH_CALLBACK_CHANNEL = 'relay:oauth-callback:v1';
-
 export type OAuthCallbackMessage = {
     type: 'oauth-callback';
     state: string;
@@ -16,8 +11,9 @@ function boundedString(value: unknown, maxLength: number): string | undefined {
 }
 
 export function parseOAuthCallback(search: Record<string, unknown>): OAuthCallbackMessage | null {
+    // state 兼容 get_token.py 的 token_hex(16)（32 位 hex），接受 16-64 位
     const state = boundedString(search.state, 64);
-    if (!state || !/^[a-f0-9]{64}$/i.test(state)) return null;
+    if (!state || !/^[a-f0-9]{16,64}$/i.test(state)) return null;
 
     const code = boundedString(search.code, 8192);
     const error = boundedString(search.error, 256);
@@ -43,8 +39,6 @@ export function parseOAuthCallback(search: Record<string, unknown>): OAuthCallba
 export type PendingOAuth = {
     state: string;
     clientId: string;
-    clientMode: ClientMode;
-    clientSecret?: string;
     codeVerifier: string;
     scopes: string[];
     redirectUri: string;

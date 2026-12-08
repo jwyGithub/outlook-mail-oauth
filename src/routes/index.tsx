@@ -1,11 +1,10 @@
 import { createFileRoute } from '@tanstack/react-router';
 import gsap from 'gsap';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { pruneCallbackResults, takeCallbackResult } from '~/lib/callback-store';
 import { buildAuthorizeUrl, exchangeCode } from '~/lib/ms-oauth';
-import { OAUTH_CALLBACK_CHANNEL, parseOAuthCallback } from '~/lib/oauth-types';
-import type { ClientMode, OAuthCallbackMessage, OAuthResult, PendingOAuth } from '~/lib/oauth-types';
+import type { OAuthResult, PendingOAuth } from '~/lib/oauth-types';
 import { generateCodeChallenge, generateCodeVerifier, generateState } from '~/lib/pkce';
-import { exchangeConfidentialCode } from '~/server/oauth';
 
 const DEFAULT_SCOPES = [
     { id: 'offline_access', label: 'offline_access', on: true },
@@ -53,8 +52,6 @@ function Workbench() {
     const reduceMotion = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     const [clientId, setClientId] = useState('');
-    const [clientMode, setClientMode] = useState<ClientMode>('public');
-    const [clientSecret, setClientSecret] = useState('');
     const [redirectUri, setRedirectUri] = useState(defaultRedirectUri);
     const [scopes, setScopes] = useState(DEFAULT_SCOPES);
     const [running, setRunning] = useState(false);
@@ -63,6 +60,7 @@ function Workbench() {
     const [stepIndex, setStepIndex] = useState(-1);
     const [logs, setLogs] = useState<LogItem[]>([]);
     const [result, setResult] = useState<OAuthResult | null>(null);
+    const [pendingState, setPendingState] = useState<string | null>(null);
     const [resultOpen, setResultOpen] = useState(false);
     const modalRef = useRef<HTMLDivElement>(null);
     const logId = useRef(0);
@@ -152,6 +150,7 @@ function Workbench() {
                 addLog('ok', 'job complete');
                 stopTimeout();
                 pendingRef.current = null;
+                setPendingState(null);
                 setResultOpen(true);
             } else if (r.status === 'error') {
                 setStatusMode('idle');
@@ -160,6 +159,7 @@ function Workbench() {
                 addLog('err', `${r.error}${r.errorDescription ? ` — ${r.errorDescription}` : ''}`);
                 stopTimeout();
                 pendingRef.current = null;
+                setPendingState(null);
                 setResultOpen(true);
             }
         },
@@ -185,48 +185,33 @@ function Workbench() {
     }, [resultOpen]);
 
     const finishOAuth = useCallback(
-        async (message: OAuthCallbackMessage) => {
+        async (state: string, payload: { code?: string; error?: string; errorDescription?: string }) => {
             const pending = pendingRef.current;
-            if (!pending || message.state !== pending.state) return;
+            if (!pending || state !== pending.state) return;
             pendingRef.current = null;
             stopTimeout();
 
-            if (message.error || !message.code) {
+            if (payload.error || !payload.code) {
                 applyResult({
                     status: 'error',
-                    error: message.error || 'missing_code',
-                    errorDescription: message.errorDescription,
+                    error: payload.error || 'missing_code',
+                    errorDescription: payload.errorDescription,
                     completedAt: Date.now()
                 });
                 return;
             }
 
             setStepIndex(2);
-            addLog(
-                'info',
-                pending.clientMode === 'public'
-                    ? 'exchanging code directly in this browser…'
-                    : 'exchanging code through stateless Worker request…'
-            );
+            addLog('info', 'exchanging code directly in this browser…');
 
             try {
-                const input = {
+                const tokens = await exchangeCode({
                     clientId: pending.clientId,
-                    clientSecret: pending.clientSecret,
-                    code: message.code,
+                    code: payload.code,
                     redirectUri: pending.redirectUri,
                     codeVerifier: pending.codeVerifier,
                     scopes: pending.scopes
-                };
-                const tokens =
-                    pending.clientMode === 'public'
-                        ? await exchangeCode({ ...input, clientMode: 'public' })
-                        : await exchangeConfidentialCode({
-                              data: {
-                                  ...input,
-                                  clientSecret: pending.clientSecret || ''
-                              }
-                          });
+                });
 
                 applyResult(
                     tokens.error || !tokens.access_token
@@ -250,23 +235,16 @@ function Workbench() {
         [addLog, applyResult, stopTimeout]
     );
 
+    // 对齐 callback_server.wait_for_code：按 state 轮询领取 callback 结果（200ms）
     useEffect(() => {
-        if (typeof BroadcastChannel === 'undefined') return;
-        const channel = new BroadcastChannel(OAUTH_CALLBACK_CHANNEL);
-        channel.onmessage = ({ data }: MessageEvent<unknown>) => {
-            if (!data || typeof data !== 'object') return;
-            const raw = data as Record<string, unknown>;
-            if (raw.type !== 'oauth-callback') return;
-            const message = parseOAuthCallback({
-                state: raw.state,
-                code: raw.code,
-                error: raw.error,
-                error_description: raw.errorDescription
-            });
-            if (message) void finishOAuth(message);
-        };
-        return () => channel.close();
-    }, [finishOAuth]);
+        if (!running || !pendingState) return;
+        pruneCallbackResults();
+        const timer = window.setInterval(() => {
+            const payload = takeCallbackResult(pendingState);
+            if (payload) void finishOAuth(pendingState, payload);
+        }, 200);
+        return () => window.clearInterval(timer);
+    }, [running, pendingState, finishOAuth]);
 
     const toggleScope = (id: string) => {
         setScopes(prev => prev.map(s => (s.id === id ? { ...s, on: !s.on } : s)));
@@ -274,6 +252,7 @@ function Workbench() {
 
     const clearConsole = () => {
         pendingRef.current = null;
+        setPendingState(null);
         stopTimeout();
         setLogs([]);
         setResult(null);
@@ -285,10 +264,6 @@ function Workbench() {
 
     const runJob = async () => {
         if (running) return;
-        if (typeof BroadcastChannel === 'undefined') {
-            addLog('err', 'This browser does not support BroadcastChannel');
-            return;
-        }
         const id = clientId.trim();
         if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
             addLog('err', 'A valid Microsoft Application (client) ID is required');
@@ -297,10 +272,6 @@ function Workbench() {
         const selected = scopes.filter(s => s.on).map(s => s.id);
         if (!selected.length) {
             addLog('err', 'Select at least one scope');
-            return;
-        }
-        if (clientMode === 'confidential' && !clientSecret.trim()) {
-            addLog('err', 'Confidential (Web) mode requires Client Secret');
             return;
         }
         const callbackUri = defaultRedirectUri();
@@ -327,7 +298,6 @@ function Workbench() {
         addLog('info', 'generating code_verifier / code_challenge (S256)');
 
         try {
-            const secret = clientSecret.trim();
             const state = generateState();
             const codeVerifier = generateCodeVerifier();
             const codeChallenge = await generateCodeChallenge(codeVerifier);
@@ -341,12 +311,11 @@ function Workbench() {
             pendingRef.current = {
                 state,
                 clientId: id,
-                clientMode,
-                clientSecret: clientMode === 'confidential' ? secret : undefined,
                 codeVerifier,
                 redirectUri: callbackUri,
                 scopes: selected
             };
+            setPendingState(state);
             stopTimeout();
             timeoutRef.current = window.setTimeout(
                 () => {
@@ -362,12 +331,7 @@ function Workbench() {
             );
 
             addLog('ok', 'PKCE pair ready · kept only in this browser tab');
-            addLog(
-                'info',
-                clientMode === 'confidential'
-                    ? 'mode=confidential · secret is sent once and never stored'
-                    : 'mode=public · browser exchanges tokens; callback is not stored'
-            );
+            addLog('info', 'mode=public · browser exchanges tokens; callback is not stored');
             addLog('info', `redirect_uri=${callbackUri}`);
             addLog('info', `scope=${selected.join(' ')}`);
             addLog('ok', 'authorize URL composed → login.microsoftonline.com/common/oauth2/v2.0/authorize');
@@ -378,9 +342,10 @@ function Workbench() {
             addLog('info', 'consent tab requested · if it did not open, use the authorization URL below');
             addLog('info', authorizeUrl);
 
-            addLog('info', 'waiting for same-origin callback message…');
+            addLog('info', 'polling callback store for auth code…');
         } catch (e) {
             pendingRef.current = null;
+            setPendingState(null);
             stopTimeout();
             addLog('err', e instanceof Error ? e.message : String(e));
             setRunning(false);
@@ -475,32 +440,6 @@ function Workbench() {
                         <div className='panel-body'>
                             <div className='field'>
                                 <label>
-                                    Client mode <span>matches Azure platform</span>
-                                </label>
-                                <div className='mode-toggle' role='group' aria-label='Client mode'>
-                                    <button
-                                        type='button'
-                                        className={`mode-btn${clientMode === 'public' ? ' on' : ''}`}
-                                        onClick={() => setClientMode('public')}
-                                    >
-                                        Public · SPA
-                                    </button>
-                                    <button
-                                        type='button'
-                                        className={`mode-btn${clientMode === 'confidential' ? ' on' : ''}`}
-                                        onClick={() => setClientMode('confidential')}
-                                    >
-                                        Confidential · Web
-                                    </button>
-                                </div>
-                                <p className='field-hint'>
-                                    {clientMode === 'public'
-                                        ? 'SPA：浏览器直接兑换 Token；授权回调经过 Cloudflare，但不持久化。'
-                                        : 'Web：Secret 仅经过一次 Worker 请求，不保存。'}
-                                </p>
-                            </div>
-                            <div className='field'>
-                                <label>
                                     Client ID <span>Azure App</span>
                                 </label>
                                 <input
@@ -512,21 +451,6 @@ function Workbench() {
                                     placeholder='xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx'
                                 />
                             </div>
-                            {clientMode === 'confidential' ? (
-                                <div className='field'>
-                                    <label>
-                                        Client Secret <span>required for Web</span>
-                                    </label>
-                                    <input
-                                        type='password'
-                                        value={clientSecret}
-                                        onChange={e => setClientSecret(e.target.value)}
-                                        spellCheck={false}
-                                        autoComplete='off'
-                                        placeholder='Azure 证书和密码 → 客户端密码'
-                                    />
-                                </div>
-                            ) : null}
                             <div className='field'>
                                 <label>
                                     Redirect URI <span>must match Azure</span>

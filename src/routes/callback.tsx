@@ -1,7 +1,8 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { createMiddleware } from '@tanstack/react-start';
 import { useEffect, useMemo } from 'react';
-import { OAUTH_CALLBACK_CHANNEL, parseOAuthCallback } from '~/lib/oauth-types';
+import { storeCallbackResult } from '~/lib/callback-store';
+import { parseOAuthCallback } from '~/lib/oauth-types';
 
 type CallbackSearch = {
     code?: string;
@@ -39,20 +40,18 @@ function CallbackPage() {
     const message = useMemo(() => parseOAuthCallback(search), [search.code, search.error, search.error_description, search.state]);
 
     useEffect(() => {
-        if (!message || typeof BroadcastChannel === 'undefined') return;
-        const channel = new BroadcastChannel(OAUTH_CALLBACK_CHANNEL);
-        channel.postMessage(message);
-        const timer = window.setTimeout(() => {
-            channel.close();
-            window.close();
-        }, 300);
-
-        return () => {
-            window.clearTimeout(timer);
-            channel.close();
-        };
+        if (!message) return;
+        // 按 state 存入 code/error，供工作台轮询领取，然后自动关闭授权标签页
+        storeCallbackResult(message.state, {
+            code: message.code,
+            error: message.error,
+            errorDescription: message.errorDescription
+        });
+        const timer = window.setTimeout(() => window.close(), 300);
+        return () => window.clearTimeout(timer);
     }, [message]);
 
+    // 标题对齐 callback_server.py 的响应文案；失败时正文展示具体错误
     const failed = !message || Boolean(message.error);
     const detail = !message
         ? '缺少有效的 OAuth state，无法返回结果。'
@@ -61,9 +60,8 @@ function CallbackPage() {
     return (
         <main className='callback-fallback'>
             <div>
-                <h1>{failed ? '授权失败' : '授权完成'}</h1>
+                <h1>{failed ? '授权失败' : '授权成功，本页面可以关闭。'}</h1>
                 <p>{detail}</p>
-                <p>可关闭此标签页，结果会显示在原工作台页面。</p>
             </div>
         </main>
     );

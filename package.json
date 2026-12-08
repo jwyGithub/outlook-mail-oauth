@@ -5,7 +5,7 @@
     "type": "module",
     "packageManager": "pnpm@10.33.0",
     "scripts": {
-        "dev": "vite dev",
+        "dev": "vite dev --port 5000",
         "test": "node --test src/lib/oauth-flow.test.ts",
         "build": "vite build && tsc --noEmit",
         "preview": "vite preview",

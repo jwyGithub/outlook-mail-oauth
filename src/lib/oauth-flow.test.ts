@@ -28,51 +28,16 @@ test('parses a bounded OAuth callback as data', () => {
 test('builds token bodies without persisting credentials', () => {
     assert.equal(typeof microsoft.buildTokenRequestBody, 'function');
 
-    const base = {
+    const body = microsoft.buildTokenRequestBody({
         clientId: '11112222-bbbb-3333-cccc-4444dddd5555',
         code: 'authorization-code',
         redirectUri: 'https://relay.example.com/callback',
         codeVerifier: verifier,
         scopes: ['offline_access', 'https://graph.microsoft.com/User.Read']
-    };
-    const publicBody = microsoft.buildTokenRequestBody({
-        ...base,
-        clientMode: 'public'
-    });
-    const confidentialBody = microsoft.buildTokenRequestBody({
-        ...base,
-        clientMode: 'confidential',
-        clientSecret: 'secret-value'
     });
 
-    assert.equal(publicBody.get('client_secret'), null);
-    assert.equal(confidentialBody.get('client_secret'), 'secret-value');
-    assert.equal(confidentialBody.get('code_verifier'), verifier);
-});
-
-test('accepts only same-origin confidential exchanges', () => {
-    assert.equal(typeof microsoft.normalizeConfidentialExchangeInput, 'function');
-
-    const input = {
-        clientId: '11112222-bbbb-3333-cccc-4444dddd5555',
-        clientSecret: 'secret-value',
-        code: 'authorization-code',
-        redirectUri: 'https://relay.example.com/callback',
-        codeVerifier: verifier,
-        scopes: ['offline_access']
-    };
-
-    assert.deepEqual(microsoft.normalizeConfidentialExchangeInput(input, 'https://relay.example.com'), input);
-    assert.throws(
-        () =>
-            microsoft.normalizeConfidentialExchangeInput(
-                { ...input, redirectUri: 'https://attacker.example/callback' },
-                'https://relay.example.com'
-            ),
-        /same origin/
-    );
-    assert.throws(
-        () => microsoft.normalizeConfidentialExchangeInput({ ...input, codeVerifier: 'short' }, 'https://relay.example.com'),
-        /codeVerifier/
-    );
+    assert.equal(body.get('client_id'), '11112222-bbbb-3333-cccc-4444dddd5555');
+    assert.equal(body.get('client_secret'), null);
+    assert.equal(body.get('code_verifier'), verifier);
+    assert.equal(body.get('grant_type'), 'authorization_code');
 });
