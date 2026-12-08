@@ -64,7 +64,7 @@ The redirect URI must match Azure registration character-for-character. The work
 5. Click **Run OAuth Job**, then complete Microsoft sign-in and consent in the new tab.
 6. The callback page sends the result to the original page, which displays either the token result or an error.
 
-If the browser blocks the popup, the workbench writes the authorization URL to its log. Allow popups for the site and start a new attempt.
+The workbench writes the authorization URL to its log as a fallback. If the browser does not open the consent tab, allow popups for the site or open that URL manually.
 
 ## Authorization Flow
 
@@ -175,7 +175,7 @@ The callback page and original workbench page must have the same origin: protoco
 
 ### The popup did not open
 
-The browser blocked it. Allow popups for this site and retry. The workbench log includes an authorization URL that can be opened manually.
+If no consent tab appears, allow popups for this site and retry, or open the authorization URL from the workbench log manually.
 
 ### No refresh token was returned
 

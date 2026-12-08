@@ -374,13 +374,9 @@ function Workbench() {
             setStepIndex(1);
             addLog('info', 'opening Microsoft consent in a new tab…');
 
-            const popup = window.open(authorizeUrl, '_blank', 'noopener,noreferrer');
-            if (!popup) {
-                addLog('warn', 'popup blocked — allow popups for this site, or open the auth URL manually');
-                addLog('info', authorizeUrl);
-            } else {
-                addLog('ok', 'consent tab opened · waiting for callback on this page');
-            }
+            window.open(authorizeUrl, '_blank', 'noopener,noreferrer');
+            addLog('info', 'consent tab requested · if it did not open, use the authorization URL below');
+            addLog('info', authorizeUrl);
 
             addLog('info', 'waiting for same-origin callback message…');
         } catch (e) {
