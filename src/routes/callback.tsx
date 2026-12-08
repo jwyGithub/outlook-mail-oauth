@@ -51,6 +51,22 @@ function CallbackPage() {
         return () => window.clearTimeout(timer);
     }, [message]);
 
+    // 脚本流程：转发到 /get_callback 中继，供注册脚本按 state 领取。
+    // 独立于工作台流程——工作台打开时两条通道都能收到，互不影响。
+    useEffect(() => {
+        if (!message) return;
+        fetch('/get_callback', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                state: message.state,
+                code: message.code,
+                error: message.error,
+                error_description: message.errorDescription
+            })
+        }).catch(() => {});
+    }, [message]);
+
     // 标题对齐 callback_server.py 的响应文案；失败时正文展示具体错误
     const failed = !message || Boolean(message.error);
     const detail = !message
