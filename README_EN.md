@@ -1,24 +1,24 @@
-# Relay · OAuth Redirect Workbench
+# Relay · OAuth Redirect Workbench & Mail API
 
 [简体中文](./README.md)
 
-A Microsoft OAuth 2.0 authorization workbench deployed on Cloudflare Workers. It uses browser PKCE and same-origin callback messaging for the authorization-code flow, with the goal of **not persisting authorization codes, tokens, or client secrets in the application**.
+A Microsoft OAuth 2.0 authorization workbench plus a mail openapi service, deployed on Cloudflare Workers. The authorization flow uses browser PKCE for the authorization-code exchange; the service also exposes a set of mail / token proxy endpoints for other services to call.
 
 ## Scope
 
-- Microsoft Entra ID v2.0 authorization-code flow with PKCE S256.
-- Two Azure application platform modes: `Public · SPA` and `Confidential · Web`.
-- The `/callback` page delivers the result to the original workbench tab through same-origin `BroadcastChannel` messaging.
-- No Cloudflare KV, database, `localStorage`, or `sessionStorage` is used for OAuth data.
-- Tokens exist only in the current workbench page memory and disappear when the original page is refreshed or closed.
-- This is an authorization-flow tool, not a token store, refresh service, or business API proxy.
+- Microsoft Entra ID v2.0 authorization-code flow with PKCE S256, SPA (public client) mode only.
+- The `/callback` page stores the callback result in a localStorage callback store keyed by `state`; the workbench polls every 200ms and takes the result (pop semantics — taken once, never cross-delivered). The callback tab closes itself after success.
+- After authorization, the browser exchanges the code directly against the Microsoft token endpoint; no client secret is involved.
+- 8 openapi endpoints (`/check_token`, `/refresh_token`, `/refresh_batch`, `/get_mails`, etc.) are provided for other services; Microsoft responses are passed through verbatim.
+- The service stores no credentials; for openapi calls the `client_id` must be supplied explicitly by the caller.
+- Workbench tokens exist only in the current page memory and disappear on refresh or close.
 
 ## Requirements
 
 - A Node.js runtime compatible with the project dependencies
 - pnpm 10, pinned through the `packageManager` field
 - A Cloudflare account and Wrangler deployment permission, only for deployment
-- An existing Microsoft Entra ID app registration
+- An existing Microsoft Entra ID app registration (**Single-page application** platform type)
 
 ## Quick Start
 
@@ -27,25 +27,23 @@ pnpm install
 pnpm dev
 ```
 
-Open `http://localhost:3000`. Register this exact redirect URI for the matching Azure platform type:
+Open `http://localhost:5000`. Register this exact redirect URI (SPA platform) in Azure:
 
 ```text
-http://localhost:3000/callback
+http://localhost:5000/callback
 ```
 
 ## Azure App Registration
 
 1. Open the [Azure portal](https://portal.azure.com/) and create or select an app registration.
-2. Under **Authentication**, add a platform and redirect URI matching the mode selected in the workbench:
+2. Under **Authentication**, add a **Single-page application** platform with the redirect URI:
 
-| Workbench mode       | Azure platform type     | Local redirect URI               |
-| -------------------- | ----------------------- | -------------------------------- |
-| `Public · SPA`       | Single-page application | `http://localhost:3000/callback` |
-| `Confidential · Web` | Web                     | `http://localhost:3000/callback` |
+   ```text
+   http://localhost:5000/callback
+   ```
 
 3. Copy the **Application (client) ID** from **Overview** into the workbench.
 4. Under **API permissions**, grant the delegated permissions your use case requires. The UI offers `offline_access`, `User.Read`, `Mail.ReadWrite`, and optional `Mail.Send`.
-5. Only for `Confidential · Web`, create a Client Secret under **Certificates & secrets** and paste it into the workbench only when needed.
 
 After deployment, replace the local URI with your real Worker URL, for example:
 
@@ -53,16 +51,15 @@ After deployment, replace the local URI with your real Worker URL, for example:
 https://<worker-name>.<account-subdomain>.workers.dev/callback
 ```
 
-The redirect URI must match Azure registration character-for-character. The workbench locks it to `/callback` on the current origin so an authorization code cannot be sent to an arbitrary address.
+The redirect URI must match the Azure registration character-for-character. The workbench locks it to `/callback` on the current origin so an authorization code cannot be sent to an arbitrary address.
 
-## Usage
+## Workbench Usage
 
-1. Select the client mode that matches the Azure platform type.
-2. Enter the Application (client) ID. In Confidential mode, also enter the Client Secret.
-3. Select the Microsoft Graph scopes you need. At least one scope is required.
-4. Confirm that the read-only Redirect URI is registered in Azure.
-5. Click **Run OAuth Job**, then complete Microsoft sign-in and consent in the new tab.
-6. The callback page sends the result to the original page, which displays either the token result or an error.
+1. Enter the Application (client) ID.
+2. Select the Microsoft Graph scopes you need. At least one scope is required.
+3. Confirm that the read-only Redirect URI is registered in Azure (SPA platform).
+4. Click **Run OAuth Job**, then complete Microsoft sign-in and consent in the new tab.
+5. The callback tab closes itself on success; the workbench then shows the token result or an error.
 
 The workbench writes the authorization URL to its log as a fallback. If the browser does not open the consent tab, allow popups for the site or open that URL manually.
 
@@ -72,62 +69,77 @@ The workbench writes the authorization URL to its log as a fallback. If the brow
 Original workbench tab
   ├─ Generates state, code_verifier, and S256 code_challenge in memory
   ├─ Opens Microsoft authorization
-  └─ Waits for a same-origin BroadcastChannel message for up to 10 minutes
+  └─ Polls the localStorage callback store every 200ms, keyed by state (up to 10 minutes)
                  │
 Microsoft sign-in and consent
                  │
                  ▼
 /callback?code=...&state=...
-  └─ Validates callback parameters and sends them to the original tab
+  ├─ Validates callback parameters (state accepts 16-64 hex chars)
+  ├─ Stores the result keyed by state (write-once)
+  └─ Closes the tab automatically after 300ms
                  │
                  ▼
-Public · SPA: browser calls the Microsoft token endpoint directly
-Confidential · Web: Worker forwards one stateless token request
+Browser exchanges the code directly at the Microsoft token endpoint (SPA, no secret)
                  │
                  ▼
 Tokens remain only in the current page memory
 ```
 
-## Client Modes
+### state compatibility
 
-| Item                    | `Public · SPA`                   | `Confidential · Web`                             |
-| ----------------------- | -------------------------------- | ------------------------------------------------ |
-| Azure platform          | Single-page application          | Web                                              |
-| Client Secret           | Not needed and never sent        | Required; sent only with one exchange request    |
-| Token exchange          | Browser calls Microsoft directly | Stateless Worker request to Microsoft            |
-| Application persistence | None                             | None                                             |
-| Intended use            | SPA / native public clients      | Authorization debugging for server-side web apps |
+Callback validation accepts a `state` of 16-64 hex characters, compatible with the
+`token_hex(16)` values generated by `get_token.py`; the workbench itself generates a 256-bit state.
 
-Do not register an SPA as a Web app and paste a secret into a browser merely to make it “more secure.” A browser cannot protect a secret. Select the mode that matches the Azure app platform.
+## openapi Endpoints
+
+All endpoints below are POST + JSON body (except `/callback`) and are meant to be called by other services; Microsoft responses are passed through verbatim. Full request/response details: [API.md](./API.md) (human-readable) and [openapi.yaml](./openapi.yaml) (OpenAPI 3.1 spec).
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /check_token` | Validate an access_token (GET /v1.0/me); response includes the stable `sub` account identifier |
+| `POST /refresh_token` | Refresh an access_token; `client_id` required, response includes the rotated new refresh_token |
+| `POST /refresh_batch` | Batch refresh (≤50 items, concurrency 1-10), per-item success/failure; `invalid_grant` means a dead account |
+| `POST /get_mails` | List messages; supports `unread_only`, `folder` (inbox/junkemail/...), `top` |
+| `POST /get_mail_detail` | Full single-message content (HTML body) or metadata only |
+| `POST /send_mail` | Send mail (requires Mail.Send) |
+| `POST /mark_read` | Mark read/unread |
+| `POST /delete_mail` | Delete a message (soft delete) |
+
+### Origin requirement for SPA apps
+
+Microsoft requires SPA client-type token redemptions to carry a CORS `Origin` header
+matching a registered redirect origin (error `AADSTS90023`). `/refresh_token`
+forwards the caller's Origin automatically (request header first, body `origin` field as fallback).
+
+### Typical call sequences
+
+```text
+Verification-code retrieval loop:
+refresh_token → get_mails(unread_only) → get_mail_detail(extract code)
+  → mark_read → delete_mail (optional)
+
+Account-pool maintenance:
+refresh_batch (≤50 per call) → persist the new refresh_token for ok=true
+  → remove accounts with error=invalid_grant
+```
 
 ## Privacy and Security
 
 ### What the application does not retain
 
-The project code does not write authorization codes, Client Secrets, or tokens to KV, a database, browser persistent storage, or application logs. `state`, the PKCE verifier, the Client Secret, and tokens exist only in memory or in the request needed for a single flow.
-
-| Data | Location | Lifetime |
-| --- | --- | --- |
-| `state`, PKCE verifier, scopes | Original workbench tab memory | Cleared on completion, timeout, refresh, or page close |
-| Authorization code | Callback URL and `BroadcastChannel` message | Used only for the current exchange; never stored |
-| Public mode tokens | Original workbench tab memory | Cleared on refresh or page close |
-| Confidential mode secret | Original workbench tab memory and one Worker request | Cleared on completion, timeout, refresh, or page close |
-| Confidential mode tokens | One Worker response and original workbench tab memory | Cleared on refresh or page close |
+- Workbench: `state`, the PKCE verifier, and tokens exist only in page memory; callback
+  results transit through localStorage and are deleted on pickup (`takeCallbackResult` is
+  pop semantics); stale entries are pruned after 30 minutes.
+- openapi: the server is stateless and stores no credentials; Microsoft responses are
+  forwarded as-is with no secondary storage.
+- Callback and openapi responses set `Cache-Control: no-store` and related security headers.
 
 ### Important limits
 
 - The `/callback` request still passes through Cloudflare and Microsoft. No application persistence does not mean a cloud provider, browser extension, enterprise network, or endpoint security product can never record request metadata.
-- This project does not replace organizational privacy review, log retention policy, secret management, or compliance controls. Review the policies of Cloudflare, Microsoft Entra ID, and your network before public deployment.
 - Anyone able to inspect the current page, browser developer tools, or injected scripts may read tokens in page memory. Use only on trusted devices and trusted origins.
-- In `Confidential · Web` mode, the Client Secret and authorization code pass through one Worker request. Prefer `Public · SPA` when minimizing that exposure is the priority.
-
-### Implemented safeguards
-
-- A 256-bit `state` is generated with `crypto.getRandomValues` and validated on callback.
-- PKCE `S256` is always used; Public mode does not include a Client Secret.
-- Confidential mode accepts only the current-origin `/callback` redirect URI and validates client ID, verifier, scopes, and input lengths.
-- Callback responses set `Cache-Control: no-store`, `Pragma: no-cache`, `Referrer-Policy: no-referrer`, and `X-Content-Type-Options: nosniff`.
-- Callback errors are rendered by React as text, never injected as HTML.
+- The openapi endpoints have no authentication: do not expose a deployed instance publicly. Restrict access via Cloudflare Access / WAF or keep it on a trusted network.
 
 ## Deploy to Cloudflare Workers
 
@@ -144,19 +156,19 @@ The project code does not write authorization codes, Client Secrets, or tokens t
     pnpm deploy
     ```
 
-4. Copy the Worker URL printed by Wrangler and register this path in Azure:
+4. Copy the Worker URL printed by Wrangler and register this path in Azure as an SPA redirect URI:
 
     ```text
     https://<your-domain>/callback
     ```
 
-The current `wrangler.jsonc` has no KV, D1, R2, or secret bindings. Do not put a Client Secret in Worker configuration, environment variables, or the repository. Enter it temporarily in the Confidential-mode page only.
+The current `wrangler.jsonc` has no KV, D1, R2, or secret bindings.
 
 ## Commands
 
 ```bash
-pnpm test        # OAuth parameter and stateless-boundary tests
-pnpm dev         # Local development server, default http://localhost:3000
+pnpm test        # OAuth parameter tests
+pnpm dev         # Local development server, port 5000
 pnpm build       # Production build and TypeScript check
 pnpm preview     # Preview the built application
 pnpm deploy      # Build and deploy to Cloudflare Workers
@@ -167,19 +179,27 @@ pnpm cf-typegen  # Regenerate Worker environment types
 
 ### Azure reports a redirect URI mismatch
 
-Check that the Azure platform type, protocol, host, port, path, and trailing slash exactly match the read-only value in the workbench. Do not append a query string or fragment after `/callback`.
+Check that the Azure platform type is **Single-page application** and that protocol, host, port, path, and trailing slash exactly match the read-only value in the workbench. Do not append a query string or fragment after `/callback`.
+
+### AADSTS90023 / Origin required
+
+SPA apps must carry an Origin when refreshing tokens. Browsers do this automatically; when calling `/refresh_token` from a script, send an `Origin` header or an `origin` field in the body.
 
 ### The page keeps waiting for a callback
 
-The callback page and original workbench page must have the same origin: protocol, host, and port. The browser must support `BroadcastChannel`, and authorization must finish within 10 minutes.
+The callback page and the workbench must share the same origin. The callback page closes itself after storing the result; if the browser blocks `window.close()` (tab not opened by script), close it manually — result pickup is unaffected.
 
 ### The popup did not open
 
-If no consent tab appears, allow popups for this site and retry, or open the authorization URL from the workbench log manually.
+Allow popups for this site and retry, or open the authorization URL from the workbench log manually.
 
 ### No refresh token was returned
 
-Keep `offline_access` selected and verify that the app registration and tenant policy permit refresh tokens. Microsoft Entra ID decides whether a token is issued.
+Keep `offline_access` selected and verify that the app registration and tenant policy permit refresh tokens.
+
+### /refresh_token returns invalid_grant
+
+The refresh_token has been invalidated (rotated, expired, or issued to a different app). It cannot be recovered; treat it as a dead account.
 
 ## Development and Verification
 
@@ -188,16 +208,20 @@ pnpm test
 pnpm build
 ```
 
-The tests cover callback parameter bounds, the difference between Public and Confidential token bodies, and same-origin redirect validation for Confidential exchanges.
+Tests cover callback parameter bounds and token request body construction.
 
 ## Project Layout
 
 ```text
-src/lib/pkce.ts          PKCE and state generation
-src/lib/ms-oauth.ts      Microsoft authorize URL and token exchange
-src/lib/oauth-types.ts   Callback parsing and OAuth types
-src/routes/index.tsx     Workbench UI and browser authorization flow
-src/routes/callback.tsx  Callback page, message delivery, security headers
-src/server/oauth.ts      Stateless Confidential-mode exchange endpoint
-wrangler.jsonc           Cloudflare Worker configuration, without storage bindings
+src/lib/pkce.ts             PKCE and state generation
+src/lib/ms-oauth.ts         Microsoft authorize URL and token exchange (SPA)
+src/lib/oauth-types.ts      Callback parsing and OAuth types
+src/lib/callback-store.ts   localStorage callback store (store/pop/prune)
+src/routes/index.tsx        Workbench UI and browser authorization flow
+src/routes/callback.tsx     Callback page: store write, auto close, security headers
+src/routes/__root.tsx       Root middleware mounting the openapi routes
+src/server/graph.ts         Microsoft Graph / token endpoint wrappers (8 endpoints)
+openapi.yaml                OpenAPI 3.1 specification
+API.md                      API documentation (human-readable)
+wrangler.jsonc              Cloudflare Worker configuration, without storage bindings
 ```
